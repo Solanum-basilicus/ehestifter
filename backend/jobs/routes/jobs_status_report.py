@@ -79,6 +79,14 @@ def _extract_status(action: Optional[str], details: Optional[str]) -> Optional[s
     return None
 
 
+def _reportable_events(rows):
+    for job_id, title, posting_co, hiring_co, url, ts, action, details in rows:
+        status = _extract_status(action, details) or ""
+        # Filter the destination only; leave surviving status labels unchanged.
+        if status.strip().casefold() != "ignored":
+            yield job_id, title, posting_co, hiring_co, url, ts, status
+
+
 def register(app: func.FunctionApp):
 
     @app.route(route="jobs/reports/status", methods=["GET"])
@@ -118,7 +126,7 @@ def register(app: func.FunctionApp):
             cur = conn.cursor()
 
             # We pull all history rows for the user in the window where action denotes a user status change.
-            # Action filter covers both styles described above.
+            # Keep the existing action selection: status_changed and status:<value>.
             cur.execute(
                 """
                 SELECT
@@ -146,13 +154,11 @@ def register(app: func.FunctionApp):
                 (user_id, start_dt, end_dt)
             )
 
-            rows = cur.fetchall()
+            events = _reportable_events(cur.fetchall())
 
             if not aggregate:
                 items = []
-                for r in rows:
-                    job_id, title, posting_co, hiring_co, url, ts, action, details = r
-                    status = _extract_status(action, details) or ""
+                for job_id, title, posting_co, hiring_co, url, ts, status in events:
                     items.append({
                         "jobId": normalize_guid(job_id),
                         "jobTitle": title,
@@ -174,9 +180,7 @@ def register(app: func.FunctionApp):
 
             # aggregate == True
             by_job = {}
-            for r in rows:
-                job_id, title, posting_co, hiring_co, url, ts, action, details = r
-                status = _extract_status(action, details) or ""
+            for job_id, title, posting_co, hiring_co, url, ts, status in events:
                 key = normalize_guid(job_id)
                 if key not in by_job:
                     by_job[key] = {
