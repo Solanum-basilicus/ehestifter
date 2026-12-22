@@ -108,7 +108,7 @@ def _merge_company(posting: str, hiring: str):
 def _to_csv(payload: dict, tzinfo) -> tuple[str, str]:
     """
     Columns (both modes):
-      Position name, Company, History, Link to job description
+      Position name, Company, History, Link to job description, Job ID
     """
     start = _parse_iso(payload.get("start"))
     end   = _parse_iso(payload.get("end"))
@@ -118,7 +118,7 @@ def _to_csv(payload: dict, tzinfo) -> tuple[str, str]:
     now_local = datetime.now(tzinfo)
 
     buf = StringIO()
-    headers = ["Position name", "Company", "History", "Link to job description"]
+    headers = ["Position name", "Company", "History", "Link to job description", "Job ID"]
     writer = csv.DictWriter(buf, fieldnames=headers)
     writer.writeheader()
 
@@ -139,6 +139,7 @@ def _to_csv(payload: dict, tzinfo) -> tuple[str, str]:
                 "Company": company,
                 "History": f"{status} {when}".strip(),
                 "Link to job description": url,
+                "Job ID": it.get("jobId") or "",
             })
         fname = _filename("status_report", start or now_local, end, "csv")
         return buf.getvalue(), fname
@@ -164,6 +165,7 @@ def _to_csv(payload: dict, tzinfo) -> tuple[str, str]:
             "Company": _merge_company(posting, hiring),
             "History": history,
             "Link to job description": url,
+            "Job ID": it.get("jobId") or "",
         })
 
     fname = _filename("status_report_agg", start or now_local, end, "csv")
@@ -188,7 +190,8 @@ def _to_text(payload: dict, tzinfo) -> tuple[str, str]:
             dt_loc  = _to_local_dt(ts_iso, tzinfo)
             when    = _fmt_ui_like(dt_loc, now_local)
             company = _merge_company(posting, hiring)
-            lines.append(f"- {title} | {company} | {status} at {when} | {url}")
+            job_id = it.get("jobId") or ""
+            lines.append(f"- {title} | {company} | {status} at {when} | {url} | Job ID: {job_id}")
         fname = _filename("status_report", start or now_local, end, "txt")
         return "\n".join(lines) + ("\n" if lines else ""), fname
 
@@ -206,6 +209,7 @@ def _to_text(payload: dict, tzinfo) -> tuple[str, str]:
             when   = _fmt_ui_like(dt_loc, now_local)
             lines.append(f"  - {st} at {when}")
         lines.append(f"  Link: {url}")
+        lines.append(f"  Job ID: {it.get('jobId') or ''}")
     fname = _filename("status_report_agg", start or now_local, end, "txt")
     return "\n".join(lines) + ("\n" if lines else ""), fname
 
