@@ -1791,6 +1791,14 @@ record source, license, fetch time, source/accepted/rejected/duplicate counts,
 and SHA-256 and are atomically replaced only after validation. Newer external
 sources have conservative minimum-row and normalization-acceptance gates so an
 upstream truncation or schema drift cannot replace a healthy snapshot.
+Softgarden source rows in the legacy slug format and the full provider-hostname
+format can identify the same tenant. The catalog retains a single canonical
+tenant label and URL. The optional `aliasDuplicateItemCount` field counts at
+most one validated legacy/hostname pair per tenant among the duplicate rows.
+The Softgarden quality gate subtracts this count from the source row count for
+both the minimum size and acceptance ratio checks. Other duplicates and
+rejected rows still count against source quality. Quality check failures report
+counts and rejection reasons without record content.
 Operator priority, disabled, and provider-patch policy remains separate from
 machine-managed catalogs.
 

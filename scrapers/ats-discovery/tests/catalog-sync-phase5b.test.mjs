@@ -54,7 +54,8 @@ test('catalog sync all uses provider-specific source URLs and output files', asy
       workday: '["tsys|wd1|TSYS"]',
       personio: 'name,slug,url\nAcme,acme,https://acme.jobs.personio.com\n',
       smartrecruiters: 'name,slug,url\nAcme,acme,https://careers.smartrecruiters.com/acme\n',
-      softgarden: 'name,slug,url\nAcme,acme,https://acme.career.softgarden.de/\n',
+      softgarden: 'name,slug,url\nAcme,acme,https://acme.career.softgarden.de/\n'
+        + 'Acme,acme.softgarden.io,https://acme.softgarden.io/\n',
       successfactors: 'name,slug,url\nAcme,careers,https://careers.acme.example\n',
       bamboohr: '["acme"]',
       icims: '["acme"]',
@@ -65,7 +66,7 @@ test('catalog sync all uses provider-specific source URLs and output files', asy
     );
     const results = await syncAllProviderCatalogs({
       outputPaths,
-      sourceQuality: false,
+      sourceQuality: { minimumSourceItems: 1, minimumAcceptanceRatio: 0.98 },
       fetchImpl: async (url) => {
         const provider = CATALOG_PROVIDER_IDS.find((item) => CATALOG_SOURCES[item].url === url);
         requested.push(provider);
@@ -77,6 +78,7 @@ test('catalog sync all uses provider-specific source URLs and output files', asy
     for (const provider of requested) {
       const persisted = JSON.parse(await readFile(outputPaths[provider], 'utf8'));
       assert.equal(persisted.provider, provider);
+      if (provider === 'softgarden') assert.equal(persisted.aliasDuplicateItemCount, 1);
     }
   });
 });
@@ -114,6 +116,34 @@ test('catalog sync all validates every source before writing any destination', a
     }),
     /workday catalog root must be a JSON array/,
   );
+  assert.deepEqual(writes, []);
+});
+
+test('Softgarden quality failure prevents all catalog writes after alias normalization', async () => {
+  const writes = [];
+  const requested = [];
+  const bodies = {
+    ashby: '["n8n"]',
+    greenhouse: '["celonis"]',
+    lever: '["rainfocus"]',
+    workday: '["tsys|wd1|TSYS"]',
+    personio: 'name,slug,url\nAcme,acme,https://acme.jobs.personio.com\n',
+    smartrecruiters: 'name,slug,url\nAcme,acme,https://careers.smartrecruiters.com/acme\n',
+    softgarden: 'name,slug,url\nAcme,acme,https://acme.career.softgarden.de/\n'
+      + 'Acme,acme.softgarden.io,https://acme.softgarden.io/\n'
+      + 'Acme,acme.softgarden.io,https://acme.softgarden.io/\n',
+  };
+  await assert.rejects(syncAllProviderCatalogs({
+    outputPaths: Object.fromEntries(CATALOG_PROVIDER_IDS.map((provider) => [provider, `/catalogs/${provider}.json`])),
+    sourceQuality: { minimumSourceItems: 1, minimumAcceptanceRatio: 0.98 },
+    fetchImpl: async (url) => {
+      const provider = CATALOG_PROVIDER_IDS.find((item) => CATALOG_SOURCES[item].url === url);
+      requested.push(provider);
+      return response(bodies[provider]);
+    },
+    writeCatalog: async (...args) => { writes.push(args); },
+  }), /softgarden catalog source quality check failed: acceptance ratio 0\.5000/);
+  assert.deepEqual(requested, CATALOG_PROVIDER_IDS.slice(0, CATALOG_PROVIDER_IDS.indexOf('softgarden') + 1));
   assert.deepEqual(writes, []);
 });
 

@@ -385,13 +385,20 @@ function normalizeSmartRecruitersItem(value) {
   return { ok: true, reason: null, item };
 }
 
-function normalizeSoftgardenItem(value) {
+function normalizeSoftgardenItem(value, { sourceRow = false } = {}) {
   const input = slugInput(value);
   if (!input) return { ok: false, reason: 'not_string_or_object' };
-  const validated = validateCatalogHostLabel(input.tenant);
+  // Only the upstream CSV can use a full hostname as a slug. Stored items
+  // and portal entries continue to use a single tenant label.
+  const hostnameSlug = sourceRow
+    ? normalizeString(input.tenant).match(/^([a-z0-9][a-z0-9-]*)\.softgarden\.io$/i)
+    : null;
+  const validated = validateCatalogHostLabel(hostnameSlug?.[1] ?? input.tenant);
   if (!validated.ok) return validated;
   const tenant = validated.value.toLowerCase();
   const rawUrl = input.sourceUrl || input.careersUrl;
+  if (hostnameSlug && !rawUrl) return { ok: false, reason: 'url_missing' };
+  let sourceForm = null;
   if (rawUrl) {
     const result = parsePublicCatalogUrl(rawUrl, 'Softgarden catalog URL');
     if (!result.ok) return result;
@@ -402,13 +409,18 @@ function normalizeSoftgardenItem(value) {
     const urlTenant = sourceMatch?.[1] ?? providerMatch?.[1] ?? null;
     if (!urlTenant) return { ok: false, reason: 'softgarden_host' };
     if (urlTenant !== tenant) return { ok: false, reason: 'tenant_url_mismatch' };
-    if (!['', '/'].includes(parsed.pathname) || parsed.search || parsed.hash) {
+    if (hostnameSlug && !providerMatch) return { ok: false, reason: 'tenant_url_mismatch' };
+    // The public URL parser removes fragments. Check the source URL too.
+    if (!['', '/'].includes(parsed.pathname) || parsed.search || parsed.hash
+      || (sourceRow && rawUrl.includes('#'))) {
       return { ok: false, reason: 'softgarden_url_shape' };
     }
+    if (hostnameSlug) sourceForm = 'hostname';
+    else if (sourceRow && sourceMatch) sourceForm = 'legacy';
   }
   const item = { tenant, careersUrl: `https://${tenant}.softgarden.io/` };
   if (input.name) item.name = input.name;
-  return { ok: true, reason: null, item };
+  return { ok: true, reason: null, item, ...(sourceForm ? { sourceForm } : {}) };
 }
 
 function normalizeSuccessFactorsItem(value) {
@@ -671,18 +683,33 @@ export function buildProviderCatalogEnvelope(provider, rawBytes, {
   const items = [];
   const seen = new Set();
   const rejections = [];
+  const softgardenSourceForms = new Map();
   let duplicateItemCount = 0;
+  let aliasDuplicateItemCount = 0;
   for (let index = 0; index < parsed.length; index += 1) {
     if (parsed[index]?._csvColumnCount != null && parsed[index]._csvColumnCount !== 3) {
       rejections.push({ index, reason: 'csv_column_count', valuePreview: previewValue(parsed[index]) });
       continue;
     }
-    const result = normalizeCatalogItem(provider, parsed[index]);
+    const result = provider === 'softgarden'
+      ? normalizeSoftgardenItem(parsed[index], { sourceRow: true })
+      : normalizeCatalogItem(provider, parsed[index]);
     if (!result.ok) {
       rejections.push({ index, reason: result.reason, valuePreview: previewValue(parsed[index]) });
       continue;
     }
     const key = catalogItemKey(provider, result.item);
+    // Exclude at most one duplicate per tenant: one valid record from each
+    // of the two source formats. Repeated records in the same format count
+    // against source quality, regardless of record order.
+    if (provider === 'softgarden' && result.sourceForm) {
+      const previousForm = softgardenSourceForms.get(key);
+      if (!previousForm) softgardenSourceForms.set(key, result.sourceForm);
+      else if (previousForm !== 'both' && previousForm !== result.sourceForm) {
+        softgardenSourceForms.set(key, 'both');
+        aliasDuplicateItemCount += 1;
+      }
+    }
     if (seen.has(key)) {
       duplicateItemCount += 1;
       continue;
@@ -690,7 +717,16 @@ export function buildProviderCatalogEnvelope(provider, rawBytes, {
     seen.add(key);
     items.push(result.item);
   }
-  if (items.length === 0) throw new Error(`${provider} catalog contains no valid items`);
+  if (items.length === 0) {
+    const details = catalogQualityDetails({
+      sourceItemCount: parsed.length,
+      acceptedItemCount: 0,
+      rejectedItemCount: rejections.length,
+      duplicateItemCount,
+      rejections,
+    }, aliasDuplicateItemCount);
+    throw new Error(`${provider} catalog contains no valid items (${details})`);
+  }
   items.sort((left, right) => {
     const leftKey = catalogItemKey(provider, left);
     const rightKey = catalogItemKey(provider, right);
@@ -706,9 +742,30 @@ export function buildProviderCatalogEnvelope(provider, rawBytes, {
     acceptedItemCount: items.length,
     rejectedItemCount: rejections.length,
     duplicateItemCount,
+    ...(provider === 'softgarden' ? { aliasDuplicateItemCount } : {}),
     rejections,
     items,
   };
+}
+
+function catalogAliasDuplicateCount(provider, catalog) {
+  if (provider !== 'softgarden' || !Object.hasOwn(catalog, 'aliasDuplicateItemCount')) return 0;
+  const count = catalog.aliasDuplicateItemCount;
+  if (!Number.isInteger(count) || count < 0
+    || count > catalog.duplicateItemCount || count > catalog.acceptedItemCount) {
+    throw new Error(`${provider} catalog aliasDuplicateItemCount is invalid`);
+  }
+  return count;
+}
+
+function catalogQualityDetails(catalog, aliasDuplicateItemCount) {
+  const reasons = new Map();
+  for (const rejection of Array.isArray(catalog.rejections) ? catalog.rejections : []) {
+    reasons.set(rejection.reason, (reasons.get(rejection.reason) ?? 0) + 1);
+  }
+  return `source=${catalog.sourceItemCount}, accepted=${catalog.acceptedItemCount}, `
+    + `rejected=${catalog.rejectedItemCount}, duplicates=${catalog.duplicateItemCount}, `
+    + `aliasDuplicates=${aliasDuplicateItemCount}, rejectionReasons=${JSON.stringify(Object.fromEntries(reasons))}`;
 }
 
 export function validateCatalogSourceQuality(provider, catalog, quality = CATALOG_SOURCE_QUALITY[provider]) {
@@ -727,19 +784,22 @@ export function validateCatalogSourceQuality(provider, catalog, quality = CATALO
   ) {
     throw new Error(`${provider} catalog quality minimumAcceptanceRatio must be in (0, 1]`);
   }
-  if (catalog.sourceItemCount < minimumSourceItems) {
+  const aliasDuplicateItemCount = catalogAliasDuplicateCount(provider, catalog);
+  const effectiveSourceItemCount = catalog.sourceItemCount - aliasDuplicateItemCount;
+  if (effectiveSourceItemCount < minimumSourceItems) {
     throw new Error(
-      `${provider} catalog source quality check failed: ${catalog.sourceItemCount} rows `
-      + `is below minimum ${minimumSourceItems}`,
+      `${provider} catalog source quality check failed: ${effectiveSourceItemCount} effective rows `
+      + `is below minimum ${minimumSourceItems} (${catalogQualityDetails(catalog, aliasDuplicateItemCount)})`,
     );
   }
-  const acceptanceRatio = catalog.sourceItemCount === 0
+  const acceptanceRatio = effectiveSourceItemCount === 0
     ? 0
-    : catalog.acceptedItemCount / catalog.sourceItemCount;
+    : catalog.acceptedItemCount / effectiveSourceItemCount;
   if (acceptanceRatio < minimumAcceptanceRatio) {
     throw new Error(
       `${provider} catalog source quality check failed: acceptance ratio `
-      + `${acceptanceRatio.toFixed(4)} is below minimum ${minimumAcceptanceRatio.toFixed(4)}`,
+      + `${acceptanceRatio.toFixed(4)} is below minimum ${minimumAcceptanceRatio.toFixed(4)} `
+      + `(${catalogQualityDetails(catalog, aliasDuplicateItemCount)})`,
     );
   }
   return catalog;
@@ -818,5 +878,6 @@ export function validateProviderCatalogEnvelope(provider, rawValue) {
   if (value.sourceItemCount !== value.acceptedItemCount + value.rejectedItemCount + value.duplicateItemCount) {
     throw new Error(`${provider} catalog item counts are inconsistent`);
   }
+  catalogAliasDuplicateCount(provider, value);
   return value;
 }

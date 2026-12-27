@@ -110,5 +110,7 @@ export function catalogSyncSummary(catalog) {
     acceptedItemCount: catalog.acceptedItemCount,
     rejectedItemCount: catalog.rejectedItemCount,
     duplicateItemCount: catalog.duplicateItemCount,
+    ...(catalog.provider === 'softgarden' && Object.hasOwn(catalog, 'aliasDuplicateItemCount')
+      ? { aliasDuplicateItemCount: catalog.aliasDuplicateItemCount } : {}),
   };
 }
