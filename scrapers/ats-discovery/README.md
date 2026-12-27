@@ -340,6 +340,19 @@ The installer overwrites the four ATS units, verifies them, runs
 scanner configuration, catalogs, scheduler state, tenant state, or run
 artifacts.
 
+Both `render` and `install` select the first executable system Python 3 from
+`/usr/bin/python3`, `/usr/local/bin/python3`, and `/bin/python3`, in that order.
+They do not use the installer's `PATH` or virtual environment to select this
+executable. The units retain the selected path without resolving its symbolic
+link to a version-specific executable. A system Python package upgrade can then
+change the link target without changing the units. If no system Python 3 is
+available at these paths, the installer stops before writing units.
+
+If previously installed units contain a version-specific Python executable,
+rerun the installer once after this change. Check the installed command with
+`systemctl show -p ExecStart ehestifter-ats-discovery.service ehestifter-ats-catalog-refresh.service`.
+No scanner image rebuild is necessary for an installer-only change.
+
 ### Repair an already imported Lever description
 
 Lever's public API splits a posting across the combined opening/body,

@@ -2041,7 +2041,7 @@ Rules:
 - discovery can continue with the previous valid catalogs when refresh fails;
 - scheduler and tenant-state backups plus artifact retention are bounded.
 
-Rendered systemd units contain the scanner path, Compose service, timer times, and retry values. Changing the scanner path or schedule/retry configuration requires uninstalling/reinstalling the units.
+Rendered systemd units contain the scanner path, Compose service, timer times, and retry values. Changing the scanner path or schedule/retry configuration requires uninstalling/reinstalling the units. Both scheduled services use an executable system `python3` path (prefer `/usr/bin/python3`) without resolving the symbolic link to a version-specific executable. This lets a system Python package upgrade change the link target without reinstalling the units. The installer does not select Python from the invoking environment's `PATH`.
 
 Direct `docker compose run` remains possible for controlled validation but bypasses the host lock. Routine manual operation should use:
 

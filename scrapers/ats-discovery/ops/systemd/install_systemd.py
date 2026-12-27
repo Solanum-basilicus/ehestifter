@@ -21,6 +21,11 @@ UNIT_NAMES = [
     "ehestifter-ats-catalog-refresh.service",
     "ehestifter-ats-catalog-refresh.timer",
 ]
+SYSTEM_PYTHON_PATHS = (
+    Path("/usr/bin/python3"),
+    Path("/usr/local/bin/python3"),
+    Path("/bin/python3"),
+)
 WEEKDAY_SHORT = {
     "Monday": "Mon",
     "Tuesday": "Tue",
@@ -49,6 +54,16 @@ def invoking_user(explicit_user: str | None = None) -> tuple[str, str]:
         raise SystemExit(f"unknown user: {user}") from exc
     group = grp.getgrgid(record.pw_gid).gr_name
     return user, group
+
+
+def system_python_path() -> Path:
+    # Use a system path, not the installer's PATH or virtual environment.
+    # Keep the python3 link so a Python package upgrade can change its target.
+    for candidate in SYSTEM_PYTHON_PATHS:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    paths = ", ".join(str(candidate) for candidate in SYSTEM_PYTHON_PATHS)
+    raise SystemExit(f"no executable system python3 found at {paths}; install system Python 3")
 
 
 def load_scheduler_module(scanner_root: Path) -> Any:
@@ -159,7 +174,7 @@ def install(scanner_root: Path, *, enable: bool, explicit_user: str | None) -> N
         raise SystemExit("installation writes /etc/systemd/system; run with sudo")
     config = load_config(scanner_root)
     user, group = invoking_user(explicit_user)
-    python_path = Path(shutil.which("python3") or "/usr/bin/python3").resolve()
+    python_path = system_python_path()
     target = Path("/etc/systemd/system")
     with tempfile.TemporaryDirectory(prefix="ehestifter-systemd-") as temp:
         rendered = Path(temp)
@@ -226,7 +241,7 @@ def main() -> int:
         scanner_root = args.scanner_root.resolve()
         config = load_config(scanner_root)
         user, group = invoking_user(args.user)
-        python_path = Path(shutil.which("python3") or "/usr/bin/python3").resolve()
+        python_path = system_python_path()
         render_templates(scanner_root, args.output.resolve(), user, group, python_path, config)
         verify_units(args.output.resolve())
     return 0
